@@ -1,0 +1,38 @@
+const {edgeAction}=require('./bridge.js'),assert=require('assert/strict');
+(async()=>{
+const url='https://chatgpt.com/c/test';
+let value='',calls=0,stop=false,dictate=true,n=1,sendCopies=1,clickWorks=true,paragraphs=false,readyAt=0,renderDelay=0,idleCopies=1,scopeIdle=false;
+const base={isConnected:true,getClientRects:()=>[1],disabled:false};
+const editor={...base,get innerText(){return value},getAttribute:()=>null,focus(){document.activeElement=this},matches:()=>true,closest:()=>scopeIdle?{contains:e=>e.idleIndex===0}:null};
+const button=(label,testid,click)=>({...base,getAttribute:k=>k==='aria-label'?label:k==='data-testid'?testid:null,click});
+global.getComputedStyle=()=>({visibility:'visible',display:'block'});global.location={origin:'https://chatgpt.com',pathname:'/c/test'};
+global.document={activeElement:null,querySelectorAll:s=>s.startsWith('div[')?Array(n).fill(editor):[...(dictate?Array.from({length:idleCopies},(_,idleIndex)=>({...button('听写','dictate',()=>{}),idleIndex})):[]),...(value&&Date.now()>=readyAt?Array.from({length:sendCopies},()=>button('发送消息','send-button',()=>{calls++;if(clickWorks){value='';stop=true;}})):[]),...(stop?[button('停止生成','stop-button',()=>{})]:[])],execCommand:(cmd,_,text)=>{if(cmd==='insertText'){value=paragraphs?text.replace(/\n/g,'\n\n'):text;readyAt=Date.now()+renderDelay;}else if(cmd==='delete')value='';},createRange:()=>({selectNodeContents(){}})};
+global.window={getSelection:()=>({removeAllRanges(){},addRange(){}})};
+const q='测试第一行\n测试第二行';
+const permit=()=>Date.now()+1500;
+assert.equal(await edgeAction('probe',url),'ready');
+assert.equal(await edgeAction('prepare',url,q),'prepared');assert.equal(calls,0);assert.equal(value,q);
+assert.match(await edgeAction('send',url,q,Date.now()-1),/^uncertain:发送授权过期/);assert.equal(calls,0);
+assert.equal(await edgeAction('send',url,q,permit()),'sent');assert.equal(calls,1);assert.equal(value,'');stop=false;
+stop=true;assert.equal(await edgeAction('prepare',url,q),'busy:GENERATING');stop=false;
+value='用户草稿';assert.equal(await edgeAction('prepare',url,q),'busy:DRAFT');assert.equal(value,'用户草稿');value='';
+assert.equal(await edgeAction('prepare',url+'other',q),'failed:TAB_CHANGED');
+dictate=false;assert.equal(await edgeAction('prepare',url,q),'busy:IDLE_MISSING');dictate=true;
+idleCopies=2;assert.equal(await edgeAction('probe',url),'busy:IDLE_AMBIGUOUS');scopeIdle=true;assert.equal(await edgeAction('probe',url),'ready');scopeIdle=false;idleCopies=1;
+n=2;assert.equal(await edgeAction('prepare',url,q),'failed:EDITOR_AMBIGUOUS');n=1;
+assert.equal(await edgeAction('prepare',url,q),'prepared');stop=true;assert.match(await edgeAction('send',url,q,permit()),/^uncertain:/);assert.equal(calls,1);stop=false;
+assert.equal(await edgeAction('cleanup',url,q),'canceled');
+paragraphs=true;renderDelay=550;
+assert.equal(await edgeAction('prepare',url,q),'prepared');assert.equal(value,'测试第一行\n\n测试第二行');assert.equal(calls,1);
+assert.equal(await edgeAction('send',url,q,permit()),'sent');assert.equal(calls,2);stop=false;
+paragraphs=false;renderDelay=0;clickWorks=false;
+assert.equal(await edgeAction('prepare',url,q),'prepared');assert.match(await edgeAction('send',url,q,permit()),/^uncertain:点击后未确认提交/);assert.equal(calls,3);assert.equal(value,q);
+assert.equal(await edgeAction('cleanup',url,q),'canceled');
+clickWorks=true;
+assert.equal(await edgeAction('prepare',url,q),'prepared');value=q+'改';
+assert.match(await edgeAction('send',url,q,permit()),/^uncertain:发送前校验未通过/);assert.equal(calls,3);assert.equal(await edgeAction('cleanup',url,q),'uncertain');value='';
+sendCopies=2;
+assert.match(await edgeAction('prepare',url,q),/^uncertain:发送按钮未唯一就绪/);assert.equal(calls,3);
+assert.equal(await edgeAction('cleanup',url,q),'canceled');
+console.log('PASS: original safeguards, delayed rendering, rich-text paragraph breaks, genuine click confirmation, ignored click, edited draft, and ambiguous send controls');
+})().catch(e=>{console.error(e);process.exit(1)})

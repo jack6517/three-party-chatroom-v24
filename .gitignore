@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+.env
+*.exe
+dist/
+build/
+settings.json
+*.log
