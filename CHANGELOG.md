@@ -1,3 +1,9 @@
+# V2.4.1
+
+- Default local mailbox writeback; no AI GitHub tool requirement.
+- Manual round-trip for GPT/DSH, optional single-response Edge capture, exact-head create-only writes.
+- Old direct mailbox mode remains explicit opt-in; new reproducible setup and acceptance guide.
+
 # V2.4 public candidate
 
 - Based directly on the complete V2.4 candidate source, not an older version or a new architecture.

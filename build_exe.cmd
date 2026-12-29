@@ -12,7 +12,7 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
-%PY% -m unittest test_v22 test_browser_relay test_v23_edge test_settings_io test_bridge_command test_v24 test_public_config -q
+%PY% -m unittest test_v22 test_browser_relay test_v23_edge test_settings_io test_bridge_command test_v24 test_public_config test_local_reply test_git_reply -q
 if errorlevel 1 (
   echo Tests failed. Build canceled.
   pause
@@ -25,11 +25,11 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
-%PY% -m PyInstaller --noconfirm --clean --onefile --windowed --name ThreePartyChatroomV24Candidate --add-data "index.html;." --add-data "bridge.ps1;." --collect-all webview --collect-all pythonnet --collect-all clr_loader app.py
+%PY% -m PyInstaller --noconfirm --clean --onefile --windowed --name ThreePartyChatroomV241 --add-data "index.html;." --add-data "bridge.ps1;." --collect-all webview --collect-all pythonnet --collect-all clr_loader app.py
 if errorlevel 1 (
   echo Build failed. Please check the details.
   pause
   exit /b 1
 )
-echo Build complete: dist\ThreePartyChatroomV24Candidate.exe
+echo Build complete: dist\ThreePartyChatroomV241.exe
 pause

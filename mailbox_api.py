@@ -97,6 +97,34 @@ class GitHub:
             raise MailError("信箱目录过大，请先归档；未使用不完整结果。")
         return {f["path"]: f["sha"] for f in r["tree"] if f.get("type") == "blob"}
 
+    def reply_head(self):
+        r=self.call("GET","git/ref/heads/main")
+        sha=r.get("object",{}).get("sha","")
+        if r.get("ref")!="refs/heads/main" or not re.fullmatch(r"[0-9a-f]{40}",sha):
+            raise MailError("无法确认 main 当前版本。")
+        return sha
+
+    def create_reply_at_head(self,head,path,text,stopped):
+        # Build a new Git commit without changing the branch; only a non-force
+        # fast-forward ref update exposes it. Never override an intervening STOP.
+        if not re.fullmatch(r"[0-9a-f]{40}",head) or not re.fullmatch(r"(?:to_dsh|to_gpt)/\d{4,}_\d{4}-\d{2}-\d{2}_回复\.md",path):
+            raise MailError("无效回信路径。")
+        if stopped() or self.reply_head()!=head:raise MailError("信箱已变化或已停止，未写回。")
+        parent=self.call("GET","git/commits/"+head)
+        base=parent.get("tree",{}).get("sha","")
+        if not re.fullmatch(r"[0-9a-f]{40}",base):raise MailError("无法确认信箱树。")
+        base_tree=self.call("GET","git/trees/"+base+"?recursive=1")
+        if base_tree.get("truncated") or not isinstance(base_tree.get("tree"),list):raise MailError("信箱目录不完整。")
+        if any(e["path"] in ("STOP",path) for e in base_tree["tree"]):raise MailError("已停止或回信槽位已占用。")
+        blob=self.call("POST","git/blobs",{"content":base64.b64encode(text.encode()).decode(),"encoding":"base64"})["sha"]
+        tree=self.call("POST","git/trees",{"base_tree":base,"tree":[{"path":path,"mode":"100644","type":"blob","sha":blob}]})["sha"]
+        commit=self.call("POST","git/commits",{"message":"Mailbox: local reply","tree":tree,"parents":[head]})["sha"]
+        if stopped() or self.reply_head()!=head:raise MailError("信箱已变化或已停止，未写回。")
+        # GitHub rejects non-fast-forward updates if a competing writer advanced main.
+        # External force-pushes/branch rewinds are unsupported.
+        r=self.call("PATCH","git/refs/heads/main",{"sha":commit,"force":False})
+        if r.get("object",{}).get("sha")!=commit:raise MailError("提交状态未确认；刷新核对，勿重发。")
+
     def cached(self, path, sha):
         k = (path, sha)
         if k not in self.cache:

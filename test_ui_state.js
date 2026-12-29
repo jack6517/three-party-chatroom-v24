@@ -38,6 +38,11 @@ async function refresh(){await vm.runInContext("refresh()",ctx)}
  mock={...mock,auto:true,manual_switch_available:true,slot_id:["test",3,"GPT"],expected:"GPT"};
  await refresh();assert.equal(ids.get("manualSlot").hidden,false);
  ids.get("manualSlot").click();await tick();assert.deepEqual(JSON.parse(calls.find(x=>x[0]==="/api/manual-slot")[1].body).slot_id,["test",3,"GPT"]);
- mock={...mock,phase:"stopped",expected:null,open:false};ids.get("stop").click();await tick();assert(calls.some(x=>x[0]==="/api/stop"));assert(ids.get("send").disabled);
+ mock={...mock,expected:"GPT",reply_available:true,slot_id:["test",3,"GPT"]};
+ await refresh();assert.equal(ids.get("pasteReply").hidden,false);
+ ids.get("pasteReply").click();ids.get("replyText").value="XC_REPLY test\nreply\nXC_END test";
+ ids.get("submitReply").click();await tick();
+ assert.deepEqual(JSON.parse(calls.find(x=>x[0]==="/api/local-reply")[1].body),{slot_id:["test",3,"GPT"],text:"XC_REPLY test\nreply\nXC_END test",confirmed:true});
+ mock={...mock,phase:"stopped",expected:null,open:false,reply_available:false};ids.get("stop").click();await tick();assert(calls.some(x=>x[0]==="/api/stop"));assert(ids.get("send").disabled);
  console.log("UI simulation: pair 0/2→1/2→2/2, draft preserved, owner continues, STOP passed");
 })().catch(e=>{console.error(e);process.exitCode=1});

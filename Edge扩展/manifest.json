@@ -1,8 +1,8 @@
 {
  "manifest_version":3,
  "name":"三方聊天室 · Edge 接入",
- "version":"0.4.0",
- "description":"绑定用户选定的一个 ChatGPT 原会话，仅在聊天室明确授权回合时传递一条接入指令。",
+ "version":"0.4.1",
+ "description":"绑定用户选定的一个 ChatGPT 原会话，仅在聊天室明确授权回合时传递一条接入指令，并可选取回该条回复。",
  "permissions":["activeTab","scripting"],
  "host_permissions":["http://127.0.0.1/*"],
  "action":{"default_popup":"popup.html","default_title":"三方接入"}

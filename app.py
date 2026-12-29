@@ -6,6 +6,7 @@ from core import *
 from mailbox_api import credential_read
 from dispatch import TurnDispatch, turn_key, turn_instruction
 from browser_relay import BrowserRelay
+from local_reply import instruction as local_instruction, commit_reply
 from settings_io import write_settings, SettingsWriteError
 import re
 
@@ -32,13 +33,14 @@ class App:
     def __init__(self,preview=False,config_path=None,legacy_config_path=None):
         self.api=None;self.lock=threading.RLock();self.key=secrets.token_urlsafe(32)
         self.preview=preview;self.open=False;self.bindings={};self.auto=False
+        self.direct_mailbox=False;self.reply_secret=secrets.token_bytes(32);self.edge_receipt=None
         self.edge=BrowserRelay();self.edge_port=0;self.edge_origin=None;self.edge_last=0;self.dsh_auto=False
         self.last_state=None;self.cancel=threading.Event();self.guard=None
         self.credential_target="";self.setup_notice="";self.settings_error=""
         local=os.environ.get("LOCALAPPDATA") if sys.platform=="win32" and not preview else None
         # Public build uses independent local settings; no automatic private-build migration.
         self.config_path=pathlib.Path(config_path) if config_path else (
-            pathlib.Path(local)/"ThreePartyChatroomV24"/"settings.json" if local else None)
+            pathlib.Path(local)/"ThreePartyChatroomV241"/"settings.json" if local else None)
         self.legacy_config_path=pathlib.Path(legacy_config_path) if legacy_config_path else None
         self.require_settings=(sys.platform=="win32" and not preview)
         self.settings_load_failed=False
@@ -80,7 +82,7 @@ class App:
     def connect(self,target="",token=""):
         if self.dispatcher.active is not None:raise MailError("接入正在进行，请先停止并等待。")
         new=Repo(credential_read(target) if target else token);new.verify();read_data(new)
-        self.api=new;self.open=True;self.dispatcher.disarm();self.cancel.clear()
+        self.api=new;self.open=True;self.dispatcher.disarm();self.cancel.clear();self.edge_receipt=None;self.reply_secret=secrets.token_bytes(32)
         self.credential_target=target;self.setup_notice=""
         try:self.save_settings()
         except SettingsWriteError as e:self.settings_error=str(e)
@@ -113,6 +115,27 @@ class App:
                 return {"kind":kind,"message":messages.get(reason,"")}
             if self.cancel.is_set():self.edge.cancel()
             time.sleep(.1)
+    def instruction_for(self,state,key):
+        return turn_instruction(state,key) if self.direct_mailbox else local_instruction(state,key,self.reply_secret)
+    def local_return(self,key,text):
+        self.assert_live()
+        if self.direct_mailbox or not self.open or self.cancel.is_set() or self.dispatcher.armed!=key[0] or self.dispatcher.active is not None:
+            raise MailError("本轮没有授权本地回信，或投递仍在进行。")
+        # Called only under the local UI/extension authorization and app lock.
+        path=commit_reply(self.api,key,text,self.reply_secret,self.cancel.is_set)
+        self.edge_receipt=None
+        self.dispatcher.status[key[2]]=f"第 {key[1]} 轮回信已真实写入信箱"
+        return path
+    def edge_return(self,nonce,text):
+        # The paired extension may return only its own, already-sent job.
+        receipt=self.edge_receipt
+        if not receipt or receipt[0]!=nonce or time.monotonic()>receipt[2] or not self.edge.enabled:
+            raise MailError("没有有效的本次 Edge 回信授权。")
+        key=receipt[1]
+        # Consume once before attempting a write; unclear results require owner review.
+        self.edge_receipt=None
+        self.local_return(key,text)
+        return True
     def state(self):
         if self.preview:
             return {"connected":False,"preview":True,"open":True,"phase":"idle","expected":None,"session":None,
@@ -123,14 +146,19 @@ class App:
         s=read_data(self.api)[0] if self.api else {"phase":"idle","expected":None,"session":None,"messages":[],"shared":[],"tasks":[],"stop":False}
         if self.api:
             self.last_state=s;self.maybe_dispatch(s)
-        return s|{"connected":self.api is not None,"open":self.open,"preview":False,"auto":self.auto_for(s.get("expected"),turn_key(s)),
+        k=turn_key(s)
+        packet=""
+        if k and self.open and not self.cancel.is_set() and not self.auto_for(k[2],k) and self.dispatcher.active is None and k not in self.dispatcher.known:
+            try:packet=self.instruction_for(s,k)
+            except MailError as e:self.dispatcher.status[k[2]]=str(e)
+        return s|{"direct_mailbox":self.direct_mailbox,"reply_available":bool(k and not self.direct_mailbox and self.open and not self.cancel.is_set() and self.dispatcher.armed==k[0] and self.dispatcher.active is None),"connected":self.api is not None,"open":self.open,"preview":False,"auto":self.auto_for(s.get("expected"),turn_key(s)),
                   "slot_id":turn_key(s),"manual_switch_available":self.open and self.auto_for(s.get("expected"),turn_key(s)) and self.dispatcher.can_switch_manual(s),
                   "edge_paired":self.edge.enabled,"edge_live":self.edge.enabled and time.monotonic()-self.edge_last<15,"dsh_auto":self.dsh_auto or self.auto,
                   "bridge_status":dict(self.dispatcher.status),"bindings":self.bindings,"settings_error":self.settings_error,
                   "credential_target":self.credential_target,"setup_notice":self.setup_notice,
                   "armed":bool(self.dispatcher.armed),"dispatching":self.dispatcher.active is not None,
                   "retry_available":self.dispatcher.can_retry(s),
-                  "manual_instruction":turn_instruction(s,turn_key(s)) if turn_key(s) and not self.auto_for(s.get("expected"),turn_key(s)) and self.dispatcher.active is None and turn_key(s) not in self.dispatcher.known else ""}
+                  "manual_instruction":packet}
     def assert_live(self):
         if self.preview:raise MailError("此处是离线演示，不发送真实消息。")
         if self.api is None:raise MailError("请先连接私人信箱。")
@@ -180,6 +208,7 @@ class App:
             return {"kind":"uncertain" if mode=="send" else "failed","message":"窗口操作结果未确认，请在原会话检查；不会自动重发"}
     def cancel_dispatch(self):
         self.cancel.set()
+        self.edge_receipt=None
         self.edge.cancel()
         # Removing the one-use permit also prevents a pending PowerShell invocation.
         g=self.guard
@@ -211,7 +240,8 @@ class App:
                 use_edge=k[2]=="GPT" and self.edge.enabled
                 b=dict(self.bindings.get(k[2],{}))
                 if not use_edge and not valid_binding(b):raise MailError("原会话还没配对，请到设置中验证。")
-                instruction=turn_instruction(latest,k)
+                instruction=self.instruction_for(latest,k)
+                self.edge_receipt=None
                 # Mark possible delivery before exposing any instruction.
                 self.dispatcher.mark_attempt(k)
                 self.save_settings()
@@ -242,6 +272,8 @@ class App:
                 except OSError:pass
             with self.lock:
                 self.guard=None
+                if kind=="sent" and use_edge and not self.direct_mailbox and not self.cancel.is_set():
+                    self.edge_receipt=(nonce,k,time.monotonic()+300)
                 self.dispatcher.finish(k,kind,detail)
                 # If the preflight write failed, no instruction was exposed.
                 # Never obscure the actual stage or override "not sent".
@@ -296,7 +328,7 @@ def serve(preview=False,port=0):
             return {"Access-Control-Allow-Origin":o,"Vary":"Origin","Access-Control-Allow-Methods":"POST, OPTIONS","Access-Control-Allow-Headers":"Content-Type"}
         def do_OPTIONS(self):
             cors=self.edge_cors()
-            if cors and urllib.parse.urlsplit(self.path).path in ("/edge/pair","/edge/claim","/edge/permit","/edge/finish"):
+            if cors and urllib.parse.urlsplit(self.path).path in ("/edge/pair","/edge/claim","/edge/permit","/edge/finish","/edge/reply","/edge/receipt"):
                 return self.response(204,b"",headers=cors)
             return self.response(403,{"error":"访问未授权"})
         def edge_post(self,p):
@@ -305,7 +337,7 @@ def serve(preview=False,port=0):
                 return self.response(403,{"error":"访问未授权"})
             try:
                 size=int(self.headers.get("Content-Length",0))
-                if not 0<size<8192:raise ValueError()
+                if not 0<size<(320000 if p=="/edge/reply" else 8192):raise ValueError()
                 d=json.loads(self.rfile.read(size))
                 t,o,u=(d.get(k) for k in ("token","owner","url"))
                 if not app.edge.authenticated(t):
@@ -335,9 +367,21 @@ def serve(preview=False,port=0):
                 if p=="/edge/finish":
                     ok=app.edge.finish(t,o,u,d.get("nonce"),d.get("result"),d.get("reason",""))
                     return self.response(200,{"ok":ok},headers=cors)
+                if p=="/edge/receipt":
+                    with app.lock:
+                        receipt=app.edge_receipt
+                        ok=bool(receipt and receipt[0]==d.get("nonce") and time.monotonic()<receipt[2] and app.open and not app.cancel.is_set() and app.edge.enabled)
+                        if ok:
+                            ok=turn_key(read_data(app.api)[0])==receipt[1] and not app.cancel.is_set()
+                    return self.response(200,{"permit":ok},headers=cors)
+                if p=="/edge/reply":
+                    with app.lock:
+                        if app.dispatcher.active is not None:return self.response(200,{"pending":True},headers=cors)
+                        app.edge_return(d.get("nonce"),d.get("text"))
+                    return self.response(200,{"ok":True},headers=cors)
                 return self.response(404,{"error":"未知接入操作"},headers=cors)
-            except Exception:
-                return self.response(400,{"error":"接入未通过，未允许发送"},headers=cors)
+            except Exception as e:
+                return self.response(400,{"error":str(e) if isinstance(e,MailError) else "接入未通过，未允许发送"},headers=cors)
         def do_POST(self):
             p=urllib.parse.urlsplit(self.path).path
             if p.startswith("/edge/"):return self.edge_post(p)
@@ -369,10 +413,23 @@ def serve(preview=False,port=0):
                             app.dispatcher.status[s.get("expected")]="此成员未启用自动接入；请手动接话"
                     elif p=="/api/stop":
                         app.open=False;app.dispatcher.disarm();stop_room(app.api)
+                    elif p=="/api/mode":
+                        latest=read_data(app.api)[0]
+                        if app.dispatcher.active is not None or latest["phase"] in ("talking","waiting_host") or not isinstance(d.get("direct"),bool):
+                            raise MailError("请先停止旧话题，再切换信箱模式。")
+                        if d["direct"] and d.get("confirmed") is not True:
+                            raise MailError("必须确认两位当前会话都具有真实信箱读写权限。")
+                        app.direct_mailbox=d["direct"];app.edge_receipt=None
+                    elif p=="/api/local-reply":
+                        key=turn_key(read_data(app.api)[0])
+                        if not key or d.get("slot_id")!=list(key) or d.get("confirmed") is not True:
+                            raise MailError("当前回复槽位已改变或未确认。")
+                        app.local_return(key,d.get("text"))
                     elif p=="/api/retry":
                         latest=read_data(app.api)[0]
                         if not d.get("confirmed") or not app.auto_for(latest.get("expected"),turn_key(latest)) or not app.open or app.cancel.is_set():
                             raise MailError("请先确认原会话没有仍在处理的指令，并开启自动接入。")
+                        app.edge_receipt=None;app.reply_secret=secrets.token_bytes(32)
                         try:app.dispatcher.retry(latest)
                         except ValueError as e:raise MailError(str(e))
                         app.save_settings()
@@ -382,6 +439,7 @@ def serve(preview=False,port=0):
                             raise MailError("待接话轮次已变化或未确认，请刷新。")
                         before=(dict(app.dispatcher.known),dict(app.dispatcher.records),set(app.dispatcher.manual),dict(app.dispatcher.status))
                         try:
+                            app.edge_receipt=None
                             app.dispatcher.switch_manual(latest)
                             app.save_settings()
                         except Exception:
@@ -390,6 +448,7 @@ def serve(preview=False,port=0):
                     elif p=="/api/manual-reset":
                         latest=read_data(app.api)[0]
                         if not d.get("confirmed") or app.auto_for(latest.get("expected"),turn_key(latest)) or app.dispatcher.active is not None or not app.dispatcher.can_retry(latest):raise MailError("无可确认的待接话槽位。")
+                        app.edge_receipt=None;app.reply_secret=secrets.token_bytes(32)
                         app.dispatcher.retry(latest);app.save_settings()
                     elif p=="/api/task":
                         create_task(app.api,d.get("title",""),d.get("description",""),d.get("owner","共同"))
@@ -409,7 +468,7 @@ def serve(preview=False,port=0):
                         return self.response(200,{"code":str(app.edge_port)+":"+app.edge.token})
                     elif p=="/api/edge-unpair":
                         if app.dispatcher.active is not None:raise MailError("先停止或等待当前接入结束。")
-                        app.edge.rearm_pairing();app.edge_origin=None;app.edge_last=0
+                        app.edge.rearm_pairing();app.edge_origin=None;app.edge_last=0;app.edge_receipt=None
                     elif p=="/api/native-dsh":
                         if app.dispatcher.active is not None:raise MailError("请先等待当前接入完成。")
                         app.dsh_auto=False
@@ -455,7 +514,7 @@ def launch():
     try:
         import webview
         thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
-        webview.create_window("三方聊天室 V2.4 候选",url,width=1200,height=800,min_size=(750,550),text_select=True)
+        webview.create_window("三方聊天室 V2.4.1",url,width=1200,height=800,min_size=(750,550),text_select=True)
         webview.start(gui="edgechromium" if sys.platform=="win32" else None)
         app.cancel_dispatch();app.dispatcher.disarm();server.shutdown();server.server_close()
     except ImportError:

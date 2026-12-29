@@ -31,6 +31,30 @@ async function finish(job,result,detail=''){
   try{await api('finish',{nonce:job.nonce,result,reason},null);}catch{}
   pending=null;
 }
+async function capture(job){
+  const match=job.instruction.match(/\nXC_REPLY ([a-f0-9]{32})\n/);
+  if(!match||!$('captureReply').checked)return;
+  status('已投递本地代写指令，等待本次回复；也可在聊天室手动粘贴。');
+  const ends=Date.now()+180000;let previous=null;
+  await new Promise(r=>setTimeout(r,1200));
+  while(active&&$('captureReply').checked&&Date.now()<ends){
+    const grant=await api('receipt',{nonce:job.nonce});
+    if(!active||!grant.permit){status('本次回信授权已经结束；停止取回。');return;}
+    await target();
+    const [result]=await chrome.scripting.executeScript({target:{tabId},func:edgeReadReply,args:[original,job.instruction,match[1]]});
+    const r=result.result;
+    if(r?.state==='changed')break;
+    if(r?.state==='ready'&&r.text===previous){
+      // Submit once. On network/confirmation failure, do not retry automatically.
+      const ack=await api('reply',{nonce:job.nonce,text:r.text});
+      if(ack.ok){status('本次 GPT 回信已真实写入信箱。');return;}
+      break;
+    }
+    previous=r?.state==='ready'?r.text:null;
+    await new Promise(r=>setTimeout(r,2000));
+  }
+  if(active)status('未能安全自动取回；请在聊天室粘贴原会话的完整本轮回信。不要重新发送。');
+}
 async function handle(job){
   pending=job;let result='failed',prepared=false,attempted=false,detail='';
   try{
@@ -51,8 +75,9 @@ async function handle(job){
     else result=attempted?'uncertain':'failed';
   }finally{
     await finish(job,result,detail);
-    status(result==='sent'?'已确认输入框清空或进入生成，等待信箱回信。':result==='busy'?(labelReason(detail)||'原会话未就绪')+'，未发送。':'本轮：'+result+(detail?'；'+labelReason(detail):'')+'。不擅自重发；请核对原会话。');
+    status(result==='sent'?'已确认输入框清空或进入生成，等待回信。':result==='busy'?(labelReason(detail)||'原会话未就绪')+'，未发送。':'本轮：'+result+(detail?'；'+labelReason(detail):'')+'。不擅自重发；请核对原会话。');
   }
+  if(result==='sent'&&active){try{await capture(job)}catch{status('自动取回未确认。请刷新聊天室核对；若未写入，手动粘贴本轮回信。不自动重发。');}}
 }
 async function run(){
  try{

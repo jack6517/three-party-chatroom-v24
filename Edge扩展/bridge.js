@@ -81,3 +81,29 @@ async function edgeAction(mode, expectedUrl, instruction='', deadline=0) {
   return 'failed';
 }
 if(typeof module!=='undefined')module.exports={edgeAction};
+
+// Only read the latest, explicitly dispatched user message and its single
+// adjacent assistant response. No scanning textual contents of old messages.
+function edgeReadReply(expectedUrl,instruction,ticket) {
+  if(location.origin+location.pathname!==expectedUrl||location.origin!=='https://chatgpt.com')return {state:'changed'};
+  if(!/^[a-f0-9]{32}$/.test(ticket))return {state:'changed'};
+  const visible=e=>e&&e.isConnected&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden'&&getComputedStyle(e).display!=='none';
+  const rows=[...document.querySelectorAll('[data-message-author-role="user"],[data-message-author-role="assistant"]')].filter(visible);
+  // Require the last two rendered message containers in order, with no nested duplicate.
+  const last=rows.at(-1),user=rows.at(-2);
+  if(!last||last.getAttribute('data-message-author-role')!=='assistant'||!user||user.getAttribute('data-message-author-role')!=='user')return {state:'waiting'};
+  if(user.contains(last)||last.contains(user))return {state:'changed'};
+  const normalize=s=>s.replace(/\r\n?/g,'\n').replace(/\u00a0/g,' ').replace(/[\u200b\ufeff]/g,'').replace(/\s+/g,' ').trim();
+  if(normalize(user.innerText||'')!==normalize(instruction))return {state:'waiting'};
+  // Require generation to have finished (including common localized stop labels)
+  const stops=[...document.querySelectorAll('button,[role="button"]')].filter(visible).some(e=>e.getAttribute('data-testid')==='stop-button'||[e.getAttribute('aria-label'),e.getAttribute('title')].some(s=>s&&/stop (generating|streaming|response|answer)|停止(生成|回答|回复)|停止响应/i.test(s)));
+  if(stops)return {state:'waiting'};
+  // Read one unique rendered markdown content container, not action labels or tool panels.
+  const blocks=[...last.querySelectorAll('.markdown')].filter(visible);
+  const outer=blocks.filter(e=>!blocks.some(other=>other!==e&&other.contains(e)));
+  if(outer.length!==1)return {state:'waiting'};
+  const text=(outer[0].innerText||'').replace(/\r\n?/g,'\n').trim();
+  if(!text.startsWith('XC_REPLY '+ticket+'\n')||!text.endsWith('\nXC_END '+ticket)||text.length>49000)return {state:'waiting'};
+  return {state:'ready',text};
+}
+if(typeof module!=='undefined')module.exports.edgeReadReply=edgeReadReply;

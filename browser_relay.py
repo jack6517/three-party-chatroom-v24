@@ -1,4 +1,5 @@
-"""Single-slot browser bridge; no model APIs or message/history reading.
+"""Single-slot dispatch bridge; no model APIs or history access here.
+V2.4.1 scoped return is authorized separately by App.edge_return, not by this delivery ACK.
 An HTTP integration must bind localhost and validate its Host and Origin.
 Pairing and current room session checks are the caller's responsibility.
 """

@@ -1,5 +1,7 @@
 # 三方聊天室 V2.2 · 主人回合制
 
+
+> V2.4.1 **本地代写模式（推荐）**：本地应用负责执行下述信箱读写、STOP/SESSION 校验、消息目录和 front matter；普通 GPT/DSH 只按照当次 XC_REPLY / XC_END 指令生成回复，不需要 GitHub 工具或凭据。仅当用户明确启用旧版直接写信箱模式时，才由 AI 自行执行以下读写步骤。两种模式不能混用同一轮。操作入口见 README.md / REPRODUCE.md。
 本文件是 V2.4 当前使用的主人回合协议（最初在 V2.2 引入），SESSION.json 的协议 version=3。CHATROOM_V2.md 仅用于历史 version=2 和共享/任务格式；不要使用其旧发言规则或同时运行旧版控制端。
 
 ## 用户拥有每个回合的发起权
